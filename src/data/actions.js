@@ -1,4 +1,4 @@
-import { addDoc, deleteDoc, doc, getDocs, increment, limit, query, setDoc, updateDoc, where, writeBatch, Timestamp } from "firebase/firestore";
+import { addDoc, deleteDoc, doc, documentId, getDocs, increment, limit, query, setDoc, updateDoc, where, writeBatch, Timestamp } from "firebase/firestore";
 import { toDate } from "../lib/format";
 import { transactionItems } from "../lib/pricing";
 import { logAudit } from "../lib/audit";
@@ -205,6 +205,17 @@ export function createActions({ db, col, getData, getUser, notify }) {
             if (prepaid > 0) batch.set(doc(col("cashOuts")), { date: now, amount: prepaid, concept: `Devolución anticipo · ${order.customerName}`, registeredBy: userName() });
             fireAndForget(batch.commit(), notify, "La cancelación no se sincronizó aún");
             audit("order", "Canceló un pedido", `${order.customerName} · ${order.dueDate}${prepaid ? ` · devolvió ${formatCurrency(prepaid)}` : ""}`);
+        },
+
+        /** Pedidos por id (para el detalle de anticipos y entregas en el Excel). Devuelve { [id]: pedido }. */
+        async loadOrdersByIds(ids) {
+            const out = {};
+            const unique = [...new Set(ids.filter(Boolean))];
+            for (let i = 0; i < unique.length; i += 30) {
+                const snap = await getDocs(query(col("orders"), where(documentId(), "in", unique.slice(i, i + 30))));
+                snap.docs.forEach((d) => (out[d.id] = { id: d.id, ...d.data() }));
+            }
+            return out;
         },
 
         /** Pedidos cerrados (entregados o cancelados) con entrega desde `sinceKey` ("AAAA-MM-DD"). */

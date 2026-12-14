@@ -6,7 +6,7 @@ import { ChipGroup, Field, Toggle } from "../../components/ui";
 import ExportDialog, { Group, RangeField, useRangeFilter } from "../../components/ExportDialog";
 import { DATE_PRESETS } from "../../lib/dates";
 import { exportWorkbook } from "../../lib/excel";
-import { SALE_KINDS, filterSales, rangeTag, salesDetailSheet, salesSummarySheet, safeFileName } from "../../lib/exports";
+import { SALE_KINDS, filterSales, rangeTag, salesDetailSheet, salesSummarySheet, salesResumenSheet, orderIdsOf, safeFileName } from "../../lib/exports";
 import useSalesSource from "./useSalesSource";
 
 const FORMATS = [
@@ -19,7 +19,7 @@ const FORMATS = [
  * locked: cajero sin permiso de ver días anteriores (solo hoy).
  */
 export default function SalesExport({ initial, locked, onClose }) {
-    const { vendedores, paymentMethods, products, categories } = useData();
+    const { vendedores, paymentMethods, products, categories, orders, actions } = useData();
     const { showToast } = useUi();
     const [dates, setDates] = useRangeFilter(initial.preset, initial.range);
     const range = useMemo(() => (locked ? DATE_PRESETS[0].range() : dates.range), [locked, dates.range]);
@@ -40,9 +40,21 @@ export default function SalesExport({ initial, locked, onClose }) {
 
     const download = async () => {
         try {
-            const sheet = format === "summary" ? salesSummarySheet(rows, methodNames) : salesDetailSheet(rows, { products, categories });
+            // Pedidos de los anticipos y entregas: para el detalle de lo pedido y el resumen.
+            const ordersById = Object.fromEntries(orders.map((o) => [o.id, o]));
+            const missing = orderIdsOf(rows).filter((id) => !ordersById[id]);
+            if (missing.length) {
+                try {
+                    Object.assign(ordersById, await actions.loadOrdersByIds(missing));
+                } catch (err) {
+                    console.error(err);
+                    showToast("No se pudo leer el detalle de algunos pedidos (¿sin internet?); el Excel sale igual", "warning");
+                }
+            }
+            const ctx = { products, categories, ordersById };
+            const sheet = format === "summary" ? salesSummarySheet(rows, methodNames, ctx) : salesDetailSheet(rows, ctx);
             const who = vendedor ? `_${vendedor}` : "";
-            await exportWorkbook(safeFileName(`Ventas_${rangeTag(range)}${who}.xlsx`), [sheet]);
+            await exportWorkbook(safeFileName(`Ventas_${rangeTag(range)}${who}.xlsx`), [sheet, salesResumenSheet(rows, { ...ctx, range })]);
             showToast("Excel de ventas descargado", "success");
         } catch (err) {
             console.error(err);

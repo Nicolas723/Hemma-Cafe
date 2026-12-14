@@ -7,6 +7,7 @@ import { inRange, toInputDate } from "./dates";
 import { isFlexible } from "./pricing";
 import { LOW_STOCK } from "./inventory";
 import { itemOutstanding } from "./loans";
+import { MOVEMENT, categoryResolver, salesSummary, txMovements } from "./salesLedger";
 
 export const paymentsOf = (t) => (t.payments?.length ? t.payments : [{ method: t.paymentMethod || "Efectivo", amount: t.total || 0 }]);
 const unitsOf = (t) => (t.items || []).reduce((s, i) => s + (i.partial ? 0 : i.cartQuantity || 1), 0);
@@ -96,33 +97,59 @@ export function filterSales(txs, { range, vendedor = "", method = "", kinds, onl
     });
 }
 
-/** Detalle por producto: una fila por cada producto vendido (como siempre). */
-export function salesDetailSheet(txs, { products = [], categories = [] } = {}) {
-    const productById = Object.fromEntries(products.map((p) => [p.id, p]));
-    const catById = Object.fromEntries(categories.map((c) => [c.id, c.name]));
+/**
+ * Detalle por producto: una fila por cada producto (como siempre) y filas de dinero cuando hace falta.
+ * Las columnas de siempre conservan sus valores y su lugar; al final van las columnas para el cierre:
+ * Tipo de movimiento, Valor venta, Valor recaudado, Medio de pago (recaudo) y Detalle pedido.
+ */
+export function salesDetailSheet(txs, { products = [], categories = [], ordersById = {} } = {}) {
+    const categoryOf = categoryResolver(products, categories);
     const rows = [];
     txs.forEach((t) => {
         const d = toDate(t.date);
         const pays = paymentsOf(t);
         const base = { fecha: day(d), hora: formatTime(d), tipo: KIND_LABEL[saleKind(t)], vendedor: t.vendedorName || "N/A", cliente: t.customerName || "General", pago1: pays[0]?.method || "", pago2: pays[1]?.method || "" };
-        // El anticipo no tiene productos: una fila para que el dinero cuadre en el Excel.
-        if (t.type === "anticipo" || !(t.items || []).length) {
-            rows.push({ ...base, producto: t.type === "anticipo" ? "Anticipo" : "", categoria: "", original: null, cantidad: 0, descuento: 0, subtotal: t.total || 0, total: t.total || 0, notas: t.notes || "" });
-            return;
-        }
-        t.items.forEach((item, idx) =>
+        let first = true;
+        txMovements(t, { categoryOf, ordersById }).forEach((m) => {
+            const fresh = { movimiento: m.kind, valorVenta: m.value, valorRecaudado: m.collected, medio: m.method, detallePedido: m.detail };
+            if (!m.productRow) {
+                // Fila de dinero (saldo de un pedido o pago dividido): no toca las columnas de siempre.
+                rows.push({ ...base, producto: m.name, categoria: m.category, original: null, cantidad: null, descuento: null, subtotal: null, total: null, notas: "", ...fresh });
+                return;
+            }
+            const head = first;
+            first = false;
+            if (m.item) {
+                const item = m.item;
+                rows.push({
+                    ...base,
+                    producto: item.name,
+                    categoria: m.category,
+                    original: item.originalPrice ?? item.price,
+                    cantidad: item.partial ? 0 : item.cartQuantity || 1,
+                    descuento: item.discount || 0,
+                    subtotal: item.subtotal ?? item.price * (item.cartQuantity || 1),
+                    total: head ? t.total : null,
+                    notas: head ? t.notes || "" : "",
+                    ...fresh,
+                });
+                return;
+            }
+            // Anticipo (o venta sin productos): una fila con el dinero, como siempre.
+            const credit = m.kind === MOVEMENT.DEPOSIT_CREDIT;
             rows.push({
                 ...base,
-                producto: item.name,
-                categoria: catById[productById[item.id]?.categoryId] || "Sin categoría",
-                original: item.originalPrice ?? item.price,
-                cantidad: item.partial ? 0 : item.cartQuantity || 1,
-                descuento: item.discount || 0,
-                subtotal: item.subtotal ?? item.price * (item.cartQuantity || 1),
-                total: idx === 0 ? t.total : null,
-                notas: idx === 0 ? t.notes || "" : "",
-            })
-        );
+                producto: t.type === "anticipo" ? (credit ? `Anticipo · ${m.name}` : "Anticipo") : "",
+                categoria: credit ? m.category : "",
+                original: null,
+                cantidad: 0,
+                descuento: 0,
+                subtotal: t.type === "anticipo" ? m.collected : t.total || 0,
+                total: head ? t.total || 0 : null,
+                notas: head ? t.notes || "" : "",
+                ...fresh,
+            });
+        });
     });
     return {
         name: "Ventas",
@@ -142,13 +169,19 @@ export function salesDetailSheet(txs, { products = [], categories = [] } = {}) {
             { header: "Pago 1", key: "pago1", width: 12 },
             { header: "Pago 2", key: "pago2", width: 12 },
             { header: "Notas", key: "notas", width: 30 },
+            { header: "Tipo de movimiento", key: "movimiento", width: 22 },
+            { header: "Valor venta", key: "valorVenta", money: true },
+            { header: "Valor recaudado", key: "valorRecaudado", money: true },
+            { header: "Medio de pago (recaudo)", key: "medio", width: 16 },
+            { header: "Detalle pedido", key: "detallePedido", width: 60 },
         ],
         rows,
     };
 }
 
 /** Una fila por venta, con una columna de dinero por método de pago (para cuadrar). */
-export function salesSummarySheet(txs, methodNames = []) {
+export function salesSummarySheet(txs, methodNames = [], { products = [], categories = [], ordersById = {} } = {}) {
+    const categoryOf = categoryResolver(products, categories);
     const names = new Set(methodNames);
     txs.forEach((t) => paymentsOf(t).forEach((p) => names.add(p.method)));
     const list = [...names];
@@ -165,11 +198,17 @@ export function salesSummarySheet(txs, methodNames = []) {
             { header: "Total", key: "total", money: true },
             ...list.map((m) => ({ header: m, key: `m_${m}`, money: true })),
             { header: "Notas", key: "notas", width: 30 },
+            { header: "Tipo de movimiento", key: "movimiento", width: 22 },
+            { header: "Valor venta", key: "valorVenta", money: true },
+            { header: "Valor recaudado", key: "valorRecaudado", money: true },
+            { header: "Detalle pedido", key: "detallePedido", width: 60 },
         ],
         rows: txs.map((t) => {
             const d = toDate(t.date);
             const byMethod = {};
             paymentsOf(t).forEach((p) => (byMethod[p.method] = (byMethod[p.method] || 0) + (p.amount || 0)));
+            const moves = txMovements(t, { categoryOf, ordersById });
+            const kinds = [...new Set(moves.map((m) => m.kind))];
             return {
                 fecha: day(d),
                 hora: formatTime(d),
@@ -181,10 +220,56 @@ export function salesSummarySheet(txs, methodNames = []) {
                 total: t.total || 0,
                 notas: t.notes || "",
                 ...Object.fromEntries(list.map((m) => [`m_${m}`, byMethod[m] || null])),
+                movimiento: kinds.join(" + "),
+                valorVenta: moves.reduce((s, m) => s + m.value, 0),
+                valorRecaudado: moves.reduce((s, m) => s + m.collected, 0),
+                detallePedido: moves.find((m) => m.detail)?.detail || "",
             };
         }),
     };
 }
+
+/** Hoja «Resumen»: ventas por categoría, recaudo por medio y por tipo, y anticipos de pedidos. */
+export function salesResumenSheet(txs, { products = [], categories = [], ordersById = {}, range = [null, null], now = new Date() } = {}) {
+    const s = salesSummary(txs, { categoryOf: categoryResolver(products, categories), ordersById, range, now });
+    const rows = [];
+    const title = (concepto) => rows.push({ concepto, valor: null });
+    const line = (concepto, valor) => rows.push({ concepto: `   ${concepto}`, valor });
+    const blank = () => rows.push({ concepto: "", valor: null });
+    const period = range[0] || range[1] ? `${range[0] ? day(range[0]) : "el inicio"} a ${day(range[1] || now)}` : "todo el historial";
+
+    title(`Periodo: ${period}`);
+    blank();
+    title("VENTAS POR CATEGORÍA (suma de «Valor venta»; un pedido cuenta el día que se entrega)");
+    s.byCategory.forEach(([k, v]) => line(k, v));
+    line("Total ventas", s.sold);
+    blank();
+    title("PLATA RECAUDADA POR MEDIO DE PAGO (suma de «Valor recaudado»; cuadra con el cierre de caja)");
+    s.byMethod.forEach(([k, v]) => line(k, v));
+    line("Total recaudado", s.collected);
+    blank();
+    title("PLATA RECAUDADA POR TIPO DE MOVIMIENTO");
+    s.byKind.forEach(([k, v]) => line(k, v));
+    blank();
+    title("ANTICIPOS DE PEDIDOS");
+    line("Anticipos recibidos en el periodo", s.deposits.received);
+    line("…de pedidos que aún no estaban entregados al final del periodo", s.deposits.pending);
+    line("…de pedidos entregados dentro del periodo", s.deposits.delivered);
+    if (s.deposits.cancelled) line("…de pedidos cancelados (se devolvieron como salida de caja)", s.deposits.cancelled);
+    if (s.deposits.unknown) line("…de pedidos que no se encontraron", s.deposits.unknown);
+    if (range[0]) line("Anticipos recibidos ANTES del periodo y aplicados a entregas de este periodo", s.deposits.previous);
+    return {
+        name: "Resumen",
+        columns: [
+            { header: "Concepto", key: "concepto", width: 78 },
+            { header: "Valor", key: "valor", width: 16, money: true },
+        ],
+        rows,
+    };
+}
+
+/** Ids de pedidos que necesita la descarga (anticipos y entregas). */
+export const orderIdsOf = (txs) => [...new Set(txs.map((t) => t.orderId).filter(Boolean))];
 
 // ─── Créditos ──────────────────────────────────────────────
 

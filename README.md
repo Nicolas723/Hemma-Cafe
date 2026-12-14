@@ -134,6 +134,42 @@ Un pedido **no es venta** hasta que se entrega y se cobra (o se fía).
   caja «Devolución anticipo».
 - Colección `orders`; solo los abiertos se escuchan en vivo (los cerrados se consultan con «Ver cerrados»).
 
+### Cómo se registran los pedidos y anticipos
+
+El **anticipo es plata recibida, no una venta**. La venta, con sus categorías, se reconoce **el día que se entrega** el
+pedido. En caja queda así:
+
+| Momento | Qué se guarda | En el cierre de ese día |
+|---|---|---|
+| Se recibe un anticipo | Movimiento «Anticipo», sin productos | Suma la plata recibida |
+| Se entrega y se cobra | Los productos del pedido con su valor completo; `total` = solo el saldo cobrado | Suma solo el saldo |
+| Se entrega fiado | Un crédito por lo que falta (el anticipo queda como abono ya hecho) | Nada; los abonos entran cuando se pagan |
+| Se cancela | Salida de caja «Devolución anticipo» | Resta lo devuelto |
+
+### Cómo leer el Excel de Ventas para el cierre
+
+La descarga de *Ventas* (`lib/salesLedger.js`, `lib/exports.js`) conserva las columnas de siempre, en el mismo lugar, y
+agrega al final:
+
+- **Tipo de movimiento**: `Venta`, `Anticipo`, `Entrega de pedido`, `Saldo de pedido`, `Abono crédito` o
+  `Anticipo de pedido fiado`.
+- **Valor venta**: lo vendido por producto. Es 0 en los anticipos y en las filas de saldo. **Para ventas por categoría,
+  sume esta columna** (no «Subtotal», que cuenta el pedido dos veces: en el anticipo y en la entrega).
+- **Valor recaudado**: la plata que entró en ese movimiento (el anticipo el día que se paga; en la entrega solo el saldo).
+  **Para cuadrar caja, sume esta columna por «Medio de pago (recaudo)»**: da lo mismo que el cierre.
+- **Medio de pago (recaudo)**: el medio de esa plata. En un pago dividido sale una fila de dinero por cada medio.
+- **Detalle pedido**: en anticipos y entregas, qué se pidió (con categoría), el total, la fecha de entrega y en qué quedó
+  el pedido (pendiente, entregado, fiado o cancelado).
+
+La hoja **Resumen** trae ventas por categoría, plata recaudada por medio de pago y por tipo de movimiento, y los
+anticipos del periodo: cuáles eran de pedidos **aún no entregados al final del periodo** (plata recibida que todavía no
+es venta), cuáles se entregaron y cuáles se cancelaron. También muestra los anticipos de periodos anteriores aplicados a
+entregas de este periodo.
+
+Los **abonos** a créditos cuentan como venta el día que se pagan, porque fiar no deja registro de venta. Por eso el
+anticipo de un pedido que se entregó fiado sale como «Anticipo de pedido fiado», repartido por producto. Todo se calcula
+al descargar, así que los anticipos y pedidos ya registrados también salen con las columnas nuevas.
+
 ## Funciones del día a día
 
 - **Caja compacta** pensada para 1366×720: lo secundario va en filas pequeñas y el total va dentro del botón «Cobrar».
